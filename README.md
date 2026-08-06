@@ -1,12 +1,14 @@
 # BUSY Bar Teams Connector
 
-This application was Vibe Coded using ChatGPT.
-
 A Windows 11 notification-area application that reads the current user's Microsoft Teams
 presence and mirrors it to a Flipper Devices BUSY Bar.
 
-Version 0.2 uses New Teams diagnostic logs by default. It does not require Microsoft Entra app
-registration, tenant consent, a client ID, or Microsoft sign-in.
+Version 0.3 uses New Teams diagnostic logs by default and adds BUSY Bar battery telemetry to the
+Windows tray menu. It does not require Microsoft Entra app registration, tenant consent, a client
+ID, or Microsoft sign-in.
+
+Version 0.3.1 also removes the stale secondary text element created by the short-lived layered-text
+build without clearing the display between status changes.
 
 ## Architecture
 
@@ -34,6 +36,7 @@ Presence.Read. Local logs are the default and require no cloud authentication.
 - Updates the display only when status changes, plus a configurable heartbeat.
 - Shows TEAMS UNKNOWN when logs are missing, stale, unreadable, or no longer match known formats.
 - Provides a tray icon, manual refresh, diagnostics, logs, and Windows startup registration.
+- Shows the BUSY Bar battery percentage in the tray icon's right-click menu.
 - Retains the Microsoft Graph implementation as an optional source.
 
 ## Important limitation

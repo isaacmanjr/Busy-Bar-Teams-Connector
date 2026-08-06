@@ -27,10 +27,16 @@ class FakeSource:
 
 
 class FakeDisplay:
-    def __init__(self, error: Exception | None = None) -> None:
+    def __init__(self, error: Exception | None = None, battery_level: int | None = 73) -> None:
         self.styles: list[StatusStyle] = []
         self.error = error
+        self.reported_battery_level = battery_level
+        self.battery_reads = 0
         self.closed = False
+
+    async def battery_level(self) -> int | None:
+        self.battery_reads += 1
+        return self.reported_battery_level
 
     async def render(self, style: StatusStyle) -> None:
         if self.error:
@@ -72,6 +78,24 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         await connector.poll_once()
         self.assertEqual([style.label for style in display.styles], ["AVAILABLE", "IN CALL"])
         self.assertEqual(connector.state.teams_status, TeamsStatus.IN_CALL)
+        self.assertEqual(connector.state.battery_level, 73)
+        self.assertEqual(display.battery_reads, 1)
+
+    async def test_battery_is_refreshed_after_cache_interval(self) -> None:
+        source = FakeSource(
+            Presence("Available", "Available"),
+            Presence("Available", "Available"),
+        )
+        display = FakeDisplay(battery_level=64)
+        clock = MutableClock()
+        connector = PresenceConnector(self.config(), source, display, clock=clock)
+        await connector.poll_once()
+        self.assertEqual(connector.state.battery_level, 64)
+        display.reported_battery_level = 61
+        clock.value += 60
+        await connector.poll_once()
+        self.assertEqual(connector.state.battery_level, 61)
+        self.assertEqual(display.battery_reads, 2)
 
     async def test_sign_in_required_renders_fallback_once(self) -> None:
         source = FakeSource(SignInRequired("login required"), SignInRequired("login required"))

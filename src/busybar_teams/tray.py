@@ -99,6 +99,11 @@ class TrayApplication:
         with self._state_lock:
             return self._state.summary
 
+    def _battery_text(self, _item: Any) -> str:
+        with self._state_lock:
+            level = self._state.battery_level
+        return "BUSY Bar battery: Unavailable" if level is None else f"BUSY Bar battery: {level}%"
+
     async def _worker_async(self) -> None:
         self._stop_event = asyncio.Event()
         self._wake_event = asyncio.Event()
@@ -178,6 +183,7 @@ class TrayApplication:
 
         menu_items: list[Any] = [
             pystray.MenuItem(self._status_text, None, enabled=False),
+            pystray.MenuItem(self._battery_text, None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Refresh now", self._sync_now),
         ]

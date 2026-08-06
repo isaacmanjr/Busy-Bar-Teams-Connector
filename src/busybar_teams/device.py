@@ -50,6 +50,22 @@ def build_display_spec(style: StatusStyle, config: BusyBarConfig) -> dict[str, A
                 "display": display_name,
             }
         )
+        # Version 0.2.1 briefly created this second persistent text element.
+        # Replace it with empty content so upgraded devices do not retain an old
+        # status label. This avoids a full display clear and its visible flash.
+        elements.append(
+            {
+                "id": f"teams-status-{display_name}-bold-1",
+                "type": "text",
+                "x": 0,
+                "y": 0,
+                "align": "center",
+                "text": "",
+                "font": layout["font"],
+                "color": background,
+                "display": display_name,
+            }
+        )
     return {
         "application_name": config.application_name,
         "priority": config.priority,
@@ -96,6 +112,18 @@ class BusyBarDisplay:
     async def probe(self) -> Any:
         await self._connect()
         return self._version
+
+    async def battery_level(self) -> int | None:
+        """Return the BUSY Bar battery charge percentage when reported by firmware."""
+        try:
+            client = await self._connect()
+            power = await client.status_power()
+            return power.battery_charge
+        except BusyBarConnectionError:
+            raise
+        except Exception as exc:
+            await self._discard_client()
+            raise BusyBarConnectionError("Could not read BUSY Bar battery status") from exc
 
     async def render(self, style: StatusStyle) -> None:
         spec = build_display_spec(style, self.config)

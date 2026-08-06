@@ -5,7 +5,7 @@ import inspect
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Protocol
 
@@ -28,6 +28,8 @@ class PresenceReader(Protocol):
 class PresenceDisplay(Protocol):
     async def render(self, style: StatusStyle) -> None: ...
 
+    async def battery_level(self) -> int | None: ...
+
     async def aclose(self, *, clear: bool = False) -> None: ...
 
 
@@ -48,6 +50,7 @@ class RuntimeState:
     availability: str | None = None
     activity: str | None = None
     detail: str = ""
+    battery_level: int | None = None
     updated_monotonic: float = 0.0
 
     @property
@@ -66,6 +69,8 @@ class RuntimeState:
 
 
 StateCallback = Callable[[RuntimeState], None]
+
+_BATTERY_POLL_SECONDS = 60.0
 
 
 class PresenceConnector:
@@ -89,8 +94,12 @@ class PresenceConnector:
         self._last_presence: Presence | None = None
         self._source_failures = 0
         self._device_failures = 0
+        self._battery_level: int | None = None
+        self._last_battery_poll_at: float | None = None
 
     def _publish(self, state: RuntimeState) -> RuntimeState:
+        if state.battery_level is None and self._battery_level is not None:
+            state = replace(state, battery_level=self._battery_level)
         self.state = state
         if self.on_state:
             try:
@@ -98,6 +107,25 @@ class PresenceConnector:
             except Exception:
                 logger.exception("Runtime state callback failed")
         return state
+
+    async def _refresh_battery(self) -> None:
+        now = self.clock()
+        if (
+            self._last_battery_poll_at is not None
+            and now - self._last_battery_poll_at < _BATTERY_POLL_SECONDS
+        ):
+            return
+        self._last_battery_poll_at = now
+        read_battery = getattr(self.display, "battery_level", None)
+        if read_battery is None:
+            return
+        try:
+            level = await read_battery()
+        except Exception:
+            logger.debug("Could not refresh BUSY Bar battery level", exc_info=True)
+            return
+        if level is not None:
+            self._battery_level = max(0, min(100, int(level)))
 
     def _backoff(self, failures: int) -> float:
         base = self.config.teams.poll_interval_seconds
@@ -116,6 +144,7 @@ class PresenceConnector:
             logger.warning("Could not render fallback status on BUSY Bar", exc_info=True)
 
     async def poll_once(self, *, force_render: bool = False) -> float:
+        await self._refresh_battery()
         try:
             presence = await self.source.get_presence()
         except LocalTeamsPresenceError as exc:

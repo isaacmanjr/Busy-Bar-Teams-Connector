@@ -26,3 +26,4 @@ tests/test_device.py
 tests/test_graph.py
 tests/test_local_presence.py
 tests/test_models.py
+tests/test_tray.py
