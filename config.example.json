@@ -1,0 +1,96 @@
+{
+  "teams": {
+    "source": "local_logs",
+    "poll_interval_seconds": 2,
+    "log_directory": "",
+    "stale_after_seconds": 900
+  },
+  "busybar": {
+    "address": "10.0.4.20",
+    "access_key": "",
+    "application_name": "teams-presence",
+    "compatibility_mode": "warn",
+    "displays": [
+      "front"
+    ],
+    "priority": 80,
+    "request_timeout_seconds": 5,
+    "clear_on_exit": false
+  },
+  "behavior": {
+    "render_heartbeat_seconds": 600,
+    "max_backoff_seconds": 300
+  },
+  "statuses": {
+    "available": {
+      "label": "AVAILABLE",
+      "background_color": "#6BB700",
+      "text_color": "#FFFFFF"
+    },
+    "busy": {
+      "label": "BUSY",
+      "background_color": "#C4314B",
+      "text_color": "#FFFFFF"
+    },
+    "do_not_disturb": {
+      "label": "DND",
+      "background_color": "#C4314B",
+      "text_color": "#FFFFFF"
+    },
+    "presenting": {
+      "label": "PRESENTING",
+      "background_color": "#C4314B",
+      "text_color": "#FFFFFF"
+    },
+    "in_call": {
+      "label": "IN CALL",
+      "background_color": "#C4314B",
+      "text_color": "#FFFFFF"
+    },
+    "in_meeting": {
+      "label": "IN MEETING",
+      "background_color": "#C4314B",
+      "text_color": "#FFFFFF"
+    },
+    "away": {
+      "label": "AWAY",
+      "background_color": "#F8D22A",
+      "text_color": "#101010"
+    },
+    "be_right_back": {
+      "label": "BRB",
+      "background_color": "#F8D22A",
+      "text_color": "#101010"
+    },
+    "out_of_office": {
+      "label": "OOO",
+      "background_color": "#B4009E",
+      "text_color": "#FFFFFF"
+    },
+    "offline": {
+      "label": "OFFLINE",
+      "background_color": "#8A8886",
+      "text_color": "#FFFFFF"
+    },
+    "unknown": {
+      "label": "UNKNOWN",
+      "background_color": "#605E5C",
+      "text_color": "#FFFFFF"
+    },
+    "auth_required": {
+      "label": "SIGN IN",
+      "background_color": "#6264A7",
+      "text_color": "#FFFFFF"
+    },
+    "source_error": {
+      "label": "TEAMS UNKNOWN",
+      "background_color": "#605E5C",
+      "text_color": "#FFFFFF"
+    },
+    "error": {
+      "label": "SYNC ERROR",
+      "background_color": "#CA5010",
+      "text_color": "#FFFFFF"
+    }
+  }
+}

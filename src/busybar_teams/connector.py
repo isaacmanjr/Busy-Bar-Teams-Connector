@@ -1,0 +1,293 @@
+from __future__ import annotations
+
+import asyncio
+import inspect
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+from .auth import AuthenticationError, SignInRequired
+from .config import AppConfig, StatusStyle
+from .device import BusyBarConnectionError
+from .graph import GraphApiError
+from .local_presence import LocalTeamsPresenceError
+from .models import Presence, TeamsStatus
+
+logger = logging.getLogger(__name__)
+
+
+class PresenceReader(Protocol):
+    async def get_presence(self) -> Presence: ...
+
+    async def aclose(self) -> None: ...
+
+
+class PresenceDisplay(Protocol):
+    async def render(self, style: StatusStyle) -> None: ...
+
+    async def aclose(self, *, clear: bool = False) -> None: ...
+
+
+class RuntimePhase(StrEnum):
+    STARTING = "starting"
+    SYNCED = "synced"
+    AUTH_REQUIRED = "auth_required"
+    SOURCE_ERROR = "source_error"
+    GRAPH_ERROR = "graph_error"
+    DEVICE_ERROR = "device_error"
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeState:
+    phase: RuntimePhase
+    teams_status: TeamsStatus | None = None
+    availability: str | None = None
+    activity: str | None = None
+    detail: str = ""
+    updated_monotonic: float = 0.0
+
+    @property
+    def summary(self) -> str:
+        if self.phase == RuntimePhase.SYNCED and self.teams_status:
+            return f"Synced: {self.teams_status.value.replace('_', ' ').title()}"
+        labels = {
+            RuntimePhase.STARTING: "Starting",
+            RuntimePhase.AUTH_REQUIRED: "Microsoft sign-in required",
+            RuntimePhase.SOURCE_ERROR: "Teams status unavailable",
+            RuntimePhase.GRAPH_ERROR: "Microsoft Graph unavailable",
+            RuntimePhase.DEVICE_ERROR: "BUSY Bar unavailable",
+            RuntimePhase.STOPPED: "Stopped",
+        }
+        return labels.get(self.phase, self.phase.value)
+
+
+StateCallback = Callable[[RuntimeState], None]
+
+
+class PresenceConnector:
+    def __init__(
+        self,
+        config: AppConfig,
+        source: PresenceReader,
+        display: PresenceDisplay,
+        *,
+        on_state: StateCallback | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.config = config
+        self.source = source
+        self.display = display
+        self.on_state = on_state
+        self.clock = clock
+        self.state = RuntimeState(RuntimePhase.STARTING, updated_monotonic=clock())
+        self._last_rendered: TeamsStatus | str | None = None
+        self._last_rendered_at: float | None = None
+        self._last_presence: Presence | None = None
+        self._source_failures = 0
+        self._device_failures = 0
+
+    def _publish(self, state: RuntimeState) -> RuntimeState:
+        self.state = state
+        if self.on_state:
+            try:
+                self.on_state(state)
+            except Exception:
+                logger.exception("Runtime state callback failed")
+        return state
+
+    def _backoff(self, failures: int) -> float:
+        base = self.config.teams.poll_interval_seconds
+        return min(self.config.behavior.max_backoff_seconds, base * (2 ** max(0, failures - 1)))
+
+    async def _render_fallback(self, key: str, *, replace_existing: bool = False) -> None:
+        if self._last_rendered == key:
+            return
+        if self._last_rendered is not None and not replace_existing:
+            return
+        try:
+            await self.display.render(self.config.style_for(key))
+            self._last_rendered = key
+            self._last_rendered_at = self.clock()
+        except BusyBarConnectionError:
+            logger.warning("Could not render fallback status on BUSY Bar", exc_info=True)
+
+    async def poll_once(self, *, force_render: bool = False) -> float:
+        try:
+            presence = await self.source.get_presence()
+        except LocalTeamsPresenceError as exc:
+            self._source_failures += 1
+            self._last_presence = None
+            await self._render_fallback("source_error", replace_existing=True)
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.SOURCE_ERROR,
+                    teams_status=TeamsStatus.UNKNOWN,
+                    detail=str(exc),
+                    updated_monotonic=self.clock(),
+                )
+            )
+            return min(10.0, self._backoff(self._source_failures))
+        except SignInRequired as exc:
+            self._source_failures += 1
+            await self._render_fallback("auth_required")
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.AUTH_REQUIRED,
+                    teams_status=self._last_presence.to_status() if self._last_presence else None,
+                    detail=str(exc),
+                    updated_monotonic=self.clock(),
+                )
+            )
+            return max(60.0, self._backoff(self._source_failures))
+        except AuthenticationError as exc:
+            self._source_failures += 1
+            await self._render_fallback("auth_required")
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.AUTH_REQUIRED,
+                    teams_status=self._last_presence.to_status() if self._last_presence else None,
+                    detail=str(exc),
+                    updated_monotonic=self.clock(),
+                )
+            )
+            return max(60.0, self._backoff(self._source_failures))
+        except GraphApiError as exc:
+            self._source_failures += 1
+            await self._render_fallback("error")
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.GRAPH_ERROR,
+                    teams_status=self._last_presence.to_status() if self._last_presence else None,
+                    availability=self._last_presence.availability if self._last_presence else None,
+                    activity=self._last_presence.activity if self._last_presence else None,
+                    detail=str(exc),
+                    updated_monotonic=self.clock(),
+                )
+            )
+            delay = self._backoff(self._source_failures)
+            if exc.retry_after_seconds is not None:
+                delay = max(delay, exc.retry_after_seconds)
+            return min(delay, self.config.behavior.max_backoff_seconds)
+        except Exception as exc:
+            self._source_failures += 1
+            logger.exception("Unexpected Teams presence failure")
+            is_graph = self.config.teams.source == "graph"
+            if is_graph:
+                await self._render_fallback("error")
+            else:
+                self._last_presence = None
+                await self._render_fallback("source_error", replace_existing=True)
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.GRAPH_ERROR if is_graph else RuntimePhase.SOURCE_ERROR,
+                    teams_status=(
+                        self._last_presence.to_status()
+                        if self._last_presence
+                        else TeamsStatus.UNKNOWN
+                    ),
+                    detail=f"Unexpected presence error: {type(exc).__name__}",
+                    updated_monotonic=self.clock(),
+                )
+            )
+            return (
+                self._backoff(self._source_failures)
+                if is_graph
+                else min(10.0, self._backoff(self._source_failures))
+            )
+
+        self._source_failures = 0
+        self._last_presence = presence
+        status = presence.to_status()
+        now = self.clock()
+        heartbeat_due = (
+            self._last_rendered_at is None
+            or now - self._last_rendered_at >= self.config.behavior.render_heartbeat_seconds
+        )
+        should_render = force_render or status != self._last_rendered or heartbeat_due
+        if should_render:
+            try:
+                await self.display.render(self.config.style_for(status))
+            except BusyBarConnectionError as exc:
+                self._device_failures += 1
+                self._publish(
+                    RuntimeState(
+                        RuntimePhase.DEVICE_ERROR,
+                        teams_status=status,
+                        availability=presence.availability,
+                        activity=presence.activity,
+                        detail=str(exc),
+                        updated_monotonic=now,
+                    )
+                )
+                return self._backoff(self._device_failures)
+            self._last_rendered = status
+            self._last_rendered_at = now
+        self._device_failures = 0
+        self._publish(
+            RuntimeState(
+                RuntimePhase.SYNCED,
+                teams_status=status,
+                availability=presence.availability,
+                activity=presence.activity,
+                detail=(
+                    f"Teams local logs reported {presence.availability} / {presence.activity}"
+                    if self.config.teams.source == "local_logs"
+                    else f"Microsoft Graph reported {presence.availability} / {presence.activity}"
+                ),
+                updated_monotonic=now,
+            )
+        )
+        return self.config.teams.poll_interval_seconds
+
+    async def run(self, stop_event: asyncio.Event, wake_event: asyncio.Event | None = None) -> None:
+        force_render = True
+        try:
+            while not stop_event.is_set():
+                delay = await self.poll_once(force_render=force_render)
+                force_render = False
+                woke = await _wait_for_stop_or_wake(stop_event, wake_event, delay)
+                if stop_event.is_set():
+                    break
+                if woke and wake_event is not None:
+                    wake_event.clear()
+                    force_render = True
+        finally:
+            await self.close()
+            self._publish(
+                RuntimeState(
+                    RuntimePhase.STOPPED,
+                    teams_status=self._last_presence.to_status() if self._last_presence else None,
+                    updated_monotonic=self.clock(),
+                )
+            )
+
+    async def close(self) -> None:
+        await self.display.aclose(clear=self.config.busybar.clear_on_exit)
+        close = getattr(self.source, "aclose", None)
+        if close is not None:
+            result = close()
+            if inspect.isawaitable(result):
+                await result
+
+
+async def _wait_for_stop_or_wake(
+    stop_event: asyncio.Event,
+    wake_event: asyncio.Event | None,
+    timeout: float,
+) -> bool:
+    stop_task = asyncio.create_task(stop_event.wait())
+    tasks = {stop_task}
+    wake_task: asyncio.Task[bool] | None = None
+    if wake_event is not None:
+        wake_task = asyncio.create_task(wake_event.wait())
+        tasks.add(wake_task)
+    done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    return wake_task in done if wake_task is not None else False
