@@ -1,5 +1,7 @@
 # BUSY Bar Teams Connector
 
+This application was Vibe Coded using ChatGPT.
+
 A Windows 11 notification-area application that reads the current user's Microsoft Teams
 presence and mirrors it to a Flipper Devices BUSY Bar.
 
