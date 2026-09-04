@@ -65,7 +65,7 @@ LocalCache\Microsoft\MSTeams\Logs
 ~~~
 
 Update the BUSY Bar firmware before deployment. The connector defaults to compatibility warnings
-so diagnostics remain available when firmware and busylib API versions differ.
+so diagnostics remain available when firmware and busylib API versions differ. Firmware up to version 1.2.3 has been confirmed to work.
 
 ## Install from source
 
