@@ -91,6 +91,8 @@ class PresenceConnector:
         self.state = RuntimeState(RuntimePhase.STARTING, updated_monotonic=clock())
         self._last_rendered: TeamsStatus | str | None = None
         self._last_rendered_at: float | None = None
+        self._render_invalidated = True
+        self._display_target: TeamsStatus | str | None = None
         self._last_presence: Presence | None = None
         self._source_failures = 0
         self._device_failures = 0
@@ -129,18 +131,38 @@ class PresenceConnector:
 
     def _backoff(self, failures: int) -> float:
         base = self.config.teams.poll_interval_seconds
-        return min(self.config.behavior.max_backoff_seconds, base * (2 ** max(0, failures - 1)))
+        exponent = min(16, max(0, failures - 1))
+        return min(self.config.behavior.max_backoff_seconds, base * (2 ** exponent))
 
-    async def _render_fallback(self, key: str, *, replace_existing: bool = False) -> None:
-        if self._last_rendered == key:
-            return
+    def _refresh_due(self) -> bool:
+        interval = min(
+            self.config.behavior.render_heartbeat_seconds,
+            self.config.behavior.display_watchdog_seconds,
+        )
+        return (
+            self._render_invalidated
+            or self._last_rendered_at is None
+            or self.clock() - self._last_rendered_at >= interval
+        )
+
+    async def _render_fallback(
+        self, key: str, *, replace_existing: bool = False, force_render: bool = False
+    ) -> None:
+        # Graph outages retain the last known presence. Local-log outages must
+        # replace it with TEAMS UNKNOWN. Both paths still need periodic redraws.
+        target = key
         if self._last_rendered is not None and not replace_existing:
+            target = self._last_rendered
+        if target == self._last_rendered and not force_render and not self._refresh_due():
             return
+        self._display_target = target
         try:
-            await self.display.render(self.config.style_for(key))
-            self._last_rendered = key
+            await self.display.render(self.config.style_for(target))
+            self._last_rendered = target
             self._last_rendered_at = self.clock()
+            self._render_invalidated = False
         except BusyBarConnectionError:
+            self._render_invalidated = True
             logger.warning("Could not render fallback status on BUSY Bar", exc_info=True)
 
     async def poll_once(self, *, force_render: bool = False) -> float:
@@ -150,7 +172,9 @@ class PresenceConnector:
         except LocalTeamsPresenceError as exc:
             self._source_failures += 1
             self._last_presence = None
-            await self._render_fallback("source_error", replace_existing=True)
+            await self._render_fallback(
+                "source_error", replace_existing=True, force_render=force_render
+            )
             self._publish(
                 RuntimeState(
                     RuntimePhase.SOURCE_ERROR,
@@ -162,7 +186,7 @@ class PresenceConnector:
             return min(10.0, self._backoff(self._source_failures))
         except SignInRequired as exc:
             self._source_failures += 1
-            await self._render_fallback("auth_required")
+            await self._render_fallback("auth_required", force_render=force_render)
             self._publish(
                 RuntimeState(
                     RuntimePhase.AUTH_REQUIRED,
@@ -174,7 +198,7 @@ class PresenceConnector:
             return max(60.0, self._backoff(self._source_failures))
         except AuthenticationError as exc:
             self._source_failures += 1
-            await self._render_fallback("auth_required")
+            await self._render_fallback("auth_required", force_render=force_render)
             self._publish(
                 RuntimeState(
                     RuntimePhase.AUTH_REQUIRED,
@@ -186,7 +210,7 @@ class PresenceConnector:
             return max(60.0, self._backoff(self._source_failures))
         except GraphApiError as exc:
             self._source_failures += 1
-            await self._render_fallback("error")
+            await self._render_fallback("error", force_render=force_render)
             self._publish(
                 RuntimeState(
                     RuntimePhase.GRAPH_ERROR,
@@ -206,10 +230,12 @@ class PresenceConnector:
             logger.exception("Unexpected Teams presence failure")
             is_graph = self.config.teams.source == "graph"
             if is_graph:
-                await self._render_fallback("error")
+                await self._render_fallback("error", force_render=force_render)
             else:
                 self._last_presence = None
-                await self._render_fallback("source_error", replace_existing=True)
+                await self._render_fallback(
+                    "source_error", replace_existing=True, force_render=force_render
+                )
             self._publish(
                 RuntimeState(
                     RuntimePhase.GRAPH_ERROR if is_graph else RuntimePhase.SOURCE_ERROR,
@@ -232,16 +258,15 @@ class PresenceConnector:
         self._last_presence = presence
         status = presence.to_status()
         now = self.clock()
-        heartbeat_due = (
-            self._last_rendered_at is None
-            or now - self._last_rendered_at >= self.config.behavior.render_heartbeat_seconds
-        )
-        should_render = force_render or status != self._last_rendered or heartbeat_due
+        should_render = force_render or status != self._last_rendered or self._refresh_due()
         if should_render:
+            self._display_target = status
             try:
                 await self.display.render(self.config.style_for(status))
             except BusyBarConnectionError as exc:
                 self._device_failures += 1
+                self._render_invalidated = True
+                logger.warning("Display update failed; reconnecting on next attempt: %s", exc)
                 self._publish(
                     RuntimeState(
                         RuntimePhase.DEVICE_ERROR,
@@ -252,9 +277,13 @@ class PresenceConnector:
                         updated_monotonic=now,
                     )
                 )
-                return self._backoff(self._device_failures)
+                return min(
+                    self._backoff(self._device_failures),
+                    self.config.behavior.display_watchdog_seconds,
+                )
             self._last_rendered = status
-            self._last_rendered_at = now
+            self._last_rendered_at = self.clock()
+            self._render_invalidated = False
         self._device_failures = 0
         self._publish(
             RuntimeState(
@@ -272,13 +301,33 @@ class PresenceConnector:
         )
         return self.config.teams.poll_interval_seconds
 
+    async def _wait_with_display_watchdog(
+        self, stop_event: asyncio.Event, wake_event: asyncio.Event | None, delay: float
+    ) -> bool:
+        # Keep display recovery running while respecting source backoff and
+        # Graph Retry-After. A redraw must never trigger an extra source request.
+        deadline = self.clock() + delay
+        while not stop_event.is_set():
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                return False
+            woke = await _wait_for_stop_or_wake(
+                stop_event, wake_event,
+                min(remaining, self.config.behavior.display_watchdog_seconds),
+            )
+            if stop_event.is_set() or woke:
+                return woke
+            if self.clock() < deadline and self._display_target is not None:
+                await self._render_fallback(self._display_target, replace_existing=True)
+        return False
+
     async def run(self, stop_event: asyncio.Event, wake_event: asyncio.Event | None = None) -> None:
         force_render = True
         try:
             while not stop_event.is_set():
                 delay = await self.poll_once(force_render=force_render)
                 force_render = False
-                woke = await _wait_for_stop_or_wake(stop_event, wake_event, delay)
+                woke = await self._wait_with_display_watchdog(stop_event, wake_event, delay)
                 if stop_event.is_set():
                     break
                 if woke and wake_event is not None:

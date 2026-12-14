@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -89,10 +90,8 @@ class TrayApplication:
                 }
                 and state.phase != self._last_notified_phase
             ):
-                try:
+                with suppress(NotImplementedError, AttributeError):
                     self.icon.notify(state.detail or state.summary, "BUSY Bar Teams Connector")
-                except (NotImplementedError, AttributeError):
-                    pass
         self._last_notified_phase = state.phase
 
     def _status_text(self, _item: Any) -> str:

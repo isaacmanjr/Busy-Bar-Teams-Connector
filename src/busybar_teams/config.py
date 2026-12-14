@@ -5,9 +5,10 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from .models import TeamsStatus
 
@@ -115,6 +116,7 @@ class BusyBarConfig:
 class BehaviorConfig:
     render_heartbeat_seconds: float = 600.0
     max_backoff_seconds: float = 300.0
+    display_watchdog_seconds: float = 15.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,7 +310,13 @@ def parse_config(raw: Mapping[str, Any]) -> AppConfig:
         minimum=teams.poll_interval_seconds,
         maximum=1800,
     )
-    behavior = BehaviorConfig(heartbeat, max_backoff)
+    watchdog = _number(
+        behavior_raw.get("display_watchdog_seconds", 15),
+        "behavior.display_watchdog_seconds",
+        minimum=5,
+        maximum=300,
+    )
+    behavior = BehaviorConfig(heartbeat, max_backoff, watchdog)
 
     statuses = default_statuses()
     statuses_raw = _mapping(raw.get("statuses", {}), "statuses")

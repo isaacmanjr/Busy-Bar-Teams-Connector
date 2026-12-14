@@ -19,7 +19,8 @@
   },
   "behavior": {
     "render_heartbeat_seconds": 600,
-    "max_backoff_seconds": 300
+    "max_backoff_seconds": 300,
+    "display_watchdog_seconds": 15
   },
   "statuses": {
     "available": {

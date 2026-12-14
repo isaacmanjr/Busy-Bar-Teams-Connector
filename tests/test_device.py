@@ -31,7 +31,8 @@ class DisplaySpecTests(unittest.TestCase):
         self.assertEqual(text["text"], "IN CALL")
         self.assertEqual(text["align"], "center")
         self.assertEqual(legacy_text["id"], "teams-status-front-bold-1")
-        self.assertEqual(legacy_text["text"], "")
+        self.assertEqual(legacy_text["text"], ".")
+        self.assertEqual((legacy_text["x"], legacy_text["y"]), (-64, -64))
         self.assertEqual(legacy_text["color"], "#C4314B")
 
     def test_back_display_is_grayscale_and_centered(self) -> None:

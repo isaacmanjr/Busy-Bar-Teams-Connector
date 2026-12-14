@@ -72,9 +72,9 @@ class ConnectorTests(unittest.IsolatedAsyncioTestCase):
         clock = MutableClock()
         connector = PresenceConnector(self.config(), source, display, clock=clock)
         await connector.poll_once()
-        clock.value += 15
+        clock.value += 2
         await connector.poll_once()
-        clock.value += 15
+        clock.value += 2
         await connector.poll_once()
         self.assertEqual([style.label for style in display.styles], ["AVAILABLE", "IN CALL"])
         self.assertEqual(connector.state.teams_status, TeamsStatus.IN_CALL)

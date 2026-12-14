@@ -9,8 +9,9 @@ Version 0.3 uses New Teams diagnostic logs by default and adds BUSY Bar battery 
 Windows tray menu. It does not require Microsoft Entra app registration, tenant consent, a client
 ID, or Microsoft sign-in.
 
-Version 0.3.1 also removes the stale secondary text element created by the short-lived layered-text
-build without clearing the display between status changes.
+Version 0.3.2 adds periodic display recovery for blank or stale screens reported after upgrading
+BUSY Bar firmware to 1.5.1. It also preserves the stale-label cleanup introduced in 0.3.1.
+See [PATCH_NOTES.md](PATCH_NOTES.md) for changes, verification, and limitations.
 
 ## Architecture
 
@@ -35,7 +36,7 @@ Presence.Read. Local logs are the default and require no cloud authentication.
 - Recognizes current presence, meeting, presentation, and call events.
 - Handles New Teams log rotation and scans recent logs at startup.
 - Connects to the BUSY Bar at the standard USB address 10.0.4.20 or a configured Wi-Fi address.
-- Updates the display only when status changes, plus a configurable heartbeat.
+- Updates the display when status changes, plus a configurable display watchdog (15 seconds).
 - Shows TEAMS UNKNOWN when logs are missing, stale, unreadable, or no longer match known formats.
 - Provides a tray icon, manual refresh, diagnostics, logs, and Windows startup registration.
 - Shows the BUSY Bar battery percentage in the tray icon's right-click menu.
@@ -65,7 +66,9 @@ LocalCache\Microsoft\MSTeams\Logs
 ~~~
 
 Update the BUSY Bar firmware before deployment. The connector defaults to compatibility warnings
-so diagnostics remain available when firmware and busylib API versions differ. Firmware up to version 1.2.3 has been confirmed to work.
+so diagnostics remain available when firmware and busylib API versions differ.
+Firmware through version 1.2.3 was previously confirmed to work. Version 0.3.2 adds a defensive
+patch for issues reported after firmware 1.5.1; hardware verification on 1.5.1 is still pending.
 
 ## Install from source
 
@@ -91,6 +94,25 @@ To skip startup registration:
 ~~~powershell
 .\scripts\setup_windows.ps1 -SkipStartup
 ~~~
+
+### Upgrade an existing installation to 0.3.2
+
+1. Right-click the existing connector's notification-area icon and select **Exit**.
+2. Extract this package into a permanent folder. Keep the old folder for rollback.
+3. Open PowerShell in the new folder and run:
+
+~~~powershell
+.\scripts\update_windows.ps1
+~~~
+
+The script installs the patch, checks the existing configuration and connection, updates the
+Windows startup shortcut, and starts the tray connector. It preserves your saved address, PIN,
+Teams source, labels, and colors without running the configuration wizard. It detects common
+running connector instances and stops the upgrade until you quit them. Python 3.11+ is required,
+including when upgrading from a standalone executable to this source package.
+
+Allow one polling cycle for status changes. With default settings, an erased display is resent
+within about 15-17 seconds while the connector and device HTTP API are responsive.
 
 ### Upgrading from version 0.1
 
@@ -228,8 +250,14 @@ Presence.Read; no client secret should be used.
 - Startup scans the tail of up to eight recent MSTeams_*.log files.
 - New and rotated files are detected automatically.
 - A recognized event older than stale_after_seconds is rejected.
-- The display is refreshed every ten minutes even if status does not change.
-- Retry delays use bounded exponential backoff, capped at five minutes.
+- The display watchdog resends the full connector layer every 15 seconds by default, including
+  unchanged statuses and TEAMS UNKNOWN. Existing configuration files enable this automatically.
+- `behavior.display_watchdog_seconds` controls recovery cadence (5-300 seconds). The older
+  `render_heartbeat_seconds` is still supported; whichever interval is shorter triggers redraw.
+- Display failures invalidate the render cache and reconnect on the next attempt. Device retry
+  delays are capped at the watchdog interval. Each network operation has a time limit.
+- Source retries retain their existing backoff (up to five minutes); the watchdog refreshes the
+  display during those waits without making additional Graph requests.
 - By default, connector content remains on the BUSY Bar when the process exits. Set
   busybar.clear_on_exit to true to remove this application's display layer on shutdown.
 
@@ -265,6 +293,15 @@ normally does not require it.
 
 Update BUSY Bar firmware. Use compatibility_mode: "strict" only after the device API matches the
 installed busylib release.
+
+**Blank screen or stale status after firmware 1.5.1**
+
+Install 0.3.2 and make sure only one connector instance is running. Right-click the tray icon and
+choose **Refresh now** to force a redraw. The watchdog also resends unchanged statuses automatically.
+If the tray reports HTTP 409, a higher-priority device app or timer is holding the display;
+the connector will retry using its configured priority. If the device web UI at
+http://10.0.4.20 is also unresponsive, the connector cannot repair a firmware/server lockup.
+Restart the bar, then use **Refresh now**. Capture connector.log if the fault recurs.
 
 ## Development and verification
 

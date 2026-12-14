@@ -6,9 +6,11 @@ import getpass
 import json
 import signal
 import sys
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
+from . import __version__
 from .auth import AuthenticationError, MicrosoftTokenProvider, SignInRequired
 from .config import (
     AppConfig,
@@ -37,6 +39,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", type=Path, default=None, help="Override the configuration path")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("setup", help="Create or update the connector configuration")
     login = sub.add_parser("login", help="Sign in when the optional Graph source is configured")
@@ -147,10 +150,8 @@ async def _run_console(config: AppConfig) -> int:
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
     for signame in (signal.SIGINT, signal.SIGTERM):
-        try:
+        with suppress(NotImplementedError, RuntimeError):
             loop.add_signal_handler(signame, stop_event.set)
-        except (NotImplementedError, RuntimeError):
-            pass
     try:
         await connector.run(stop_event)
     except KeyboardInterrupt:

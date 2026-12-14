@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -35,6 +36,8 @@ def build_display_spec(style: StatusStyle, config: BusyBarConfig) -> dict[str, A
                 "fill": "solid",
                 "fill_colors": [background],
                 "border_width": 0,
+                "timeout": 0,
+                "z_index": 0,
             }
         )
         elements.append(
@@ -48,22 +51,26 @@ def build_display_spec(style: StatusStyle, config: BusyBarConfig) -> dict[str, A
                 "font": layout["font"],
                 "color": text_color,
                 "display": display_name,
+                "timeout": 0,
+                "z_index": 2,
             }
         )
         # Version 0.2.1 briefly created this second persistent text element.
-        # Replace it with empty content so upgraded devices do not retain an old
-        # status label. This avoids a full display clear and its visible flash.
+        # Replace the old label with an off-screen ASCII glyph. Empty text is
+        # outside firmware 1.5.1's schema, and busylib strips whitespace-only text.
         elements.append(
             {
                 "id": f"teams-status-{display_name}-bold-1",
                 "type": "text",
-                "x": 0,
-                "y": 0,
-                "align": "center",
-                "text": "",
+                "x": -64,
+                "y": -64,
+                "align": "top_left",
+                "text": ".",
                 "font": layout["font"],
                 "color": background,
                 "display": display_name,
+                "timeout": 0,
+                "z_index": 1,
             }
         )
     return {
@@ -81,6 +88,7 @@ class BusyBarDisplay:
         self.config = config
         self._client: Any | None = None
         self._version: Any | None = None
+        self._last_style: StatusStyle | None = None
 
     async def _connect(self) -> Any:
         if self._client is not None:
@@ -95,13 +103,15 @@ class BusyBarDisplay:
             self.config.address,
             token=self.config.access_key or None,
             timeout=self.config.request_timeout_seconds,
-            max_retries=2,
+            # Retry at the connector boundary so each attempt can reconnect.
+            max_retries=0,
             compatibility_mode=self.config.compatibility_mode,
         )
         try:
-            self._version = await client.version()
+            async with asyncio.timeout(self.config.request_timeout_seconds):
+                self._version = await client.version()
         except Exception as exc:
-            await client.aclose()
+            await self._close_client(client)
             raise BusyBarConnectionError(
                 f"Could not connect to the BUSY Bar at {self.config.address}"
             ) from exc
@@ -116,8 +126,9 @@ class BusyBarDisplay:
     async def battery_level(self) -> int | None:
         """Return the BUSY Bar battery charge percentage when reported by firmware."""
         try:
-            client = await self._connect()
-            power = await client.status_power()
+            async with asyncio.timeout(2 * self.config.request_timeout_seconds):
+                client = await self._connect()
+                power = await client.status_power()
             return power.battery_charge
         except BusyBarConnectionError:
             raise
@@ -127,6 +138,9 @@ class BusyBarDisplay:
 
     async def render(self, style: StatusStyle) -> None:
         spec = build_display_spec(style, self.config)
+        if style == self._last_style:
+            # Watchdog redraws should not blink the notification LED repeatedly.
+            spec.pop("led_notification_color", None)
         try:
             from busylib import types
         except ImportError as exc:  # pragma: no cover - packaged installation
@@ -134,20 +148,29 @@ class BusyBarDisplay:
                 "busylib is not installed. Re-run setup_windows.ps1."
             ) from exc
         try:
-            client = await self._connect()
             payload = types.DisplayElements.model_validate(spec)
-            await client.display_draw(payload, sanitize_text=True)
+            async with asyncio.timeout(2 * self.config.request_timeout_seconds):
+                client = await self._connect()
+                await client.display_draw(payload, sanitize_text=True)
+            self._last_style = style
         except BusyBarConnectionError:
             raise
         except Exception as exc:
             await self._discard_client()
-            raise BusyBarConnectionError("BUSY Bar display update failed") from exc
+            status_code = getattr(exc, "status_code", None)
+            if status_code == 409:
+                detail = "BUSY Bar display is held by a higher-priority app or timer (HTTP 409)"
+            else:
+                detail = "BUSY Bar display update failed"
+                detail += f" (HTTP {status_code})" if status_code else f" ({type(exc).__name__})"
+            raise BusyBarConnectionError(detail) from exc
 
     async def clear(self) -> None:
         if self._client is None:
             return
         try:
-            await self._client.display_clear(application_name=self.config.application_name)
+            async with asyncio.timeout(self.config.request_timeout_seconds):
+                await self._client.display_clear(application_name=self.config.application_name)
         except Exception as exc:
             raise BusyBarConnectionError(
                 "Could not clear the connector's BUSY Bar display"
@@ -156,11 +179,16 @@ class BusyBarDisplay:
     async def _discard_client(self) -> None:
         client, self._client = self._client, None
         self._version = None
+        self._last_style = None
         if client is not None:
-            try:
+            await self._close_client(client)
+
+    async def _close_client(self, client: Any) -> None:
+        try:
+            async with asyncio.timeout(self.config.request_timeout_seconds):
                 await client.aclose()
-            except Exception:
-                logger.debug("BUSY Bar client close failed", exc_info=True)
+        except Exception:
+            logger.debug("BUSY Bar client close failed", exc_info=True)
 
     async def aclose(self, *, clear: bool = False) -> None:
         if clear:

@@ -4,7 +4,6 @@ import unittest
 
 from busybar_teams.config import ConfigurationError, config_as_dict, parse_config
 
-
 CLIENT_ID = "11111111-2222-3333-4444-555555555555"
 
 
@@ -71,6 +70,18 @@ class ConfigurationTests(unittest.TestCase):
                     "teams": {"poll_interval_seconds": 0},
                 }
             )
+
+    def test_old_configuration_enables_watchdog_without_rewriting_settings(self) -> None:
+        config = parse_config({"behavior": {"render_heartbeat_seconds": 600}})
+        self.assertEqual(config.behavior.render_heartbeat_seconds, 600)
+        self.assertEqual(config.behavior.display_watchdog_seconds, 15)
+
+    def test_watchdog_interval_is_validated_and_round_trips(self) -> None:
+        config = parse_config({"behavior": {"display_watchdog_seconds": 30}})
+        self.assertEqual(parse_config(config_as_dict(config)).behavior.display_watchdog_seconds, 30)
+        for value in (0, 1, 301, True, "15"):
+            with self.subTest(value=value), self.assertRaises(ConfigurationError):
+                parse_config({"behavior": {"display_watchdog_seconds": value}})
 
 
 if __name__ == "__main__":

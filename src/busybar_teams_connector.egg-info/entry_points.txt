@@ -1,3 +1,0 @@
-[console_scripts]
-busybar-teams = busybar_teams.cli:main
-busybar-teams-tray = busybar_teams.tray:main
