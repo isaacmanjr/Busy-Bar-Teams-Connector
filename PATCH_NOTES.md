@@ -1,4 +1,38 @@
-# BUSY Bar Teams Connector 0.3.2
+# BUSY Bar Teams Connector patch notes
+
+## Version 0.3.3 — December 17, 2026
+
+Corrects the stale busylib dependency carried into 0.3.2. busylib 1.3.0 targets API 25.0.0;
+firmware 1.5.1 exposes API 27.16.0, producing the outdated-library warning.
+
+- Pins busylib 2.6.1, whose supported API baseline is 27.7.0. Its compatibility check accepts
+  firmware 1.5.1's API 27.16.0 without suppressing warnings or overriding API version headers.
+- Migrates BUSY Bar HTTP mocks to httpx2, the transport used by busylib 2.x. The connector's
+  independent Microsoft Graph client continues to use httpx.
+- Tests real library serialization, strict API compatibility, credential forwarding, battery
+  reads, scoped clears, and recovery. A separate test confirms that HTTP 403 remains visible
+  after a successful public version request.
+- Displays the installed busylib version at the end of the Windows update script.
+- Preserves the 0.3.2 display watchdog and existing user configuration.
+
+Validation: 47 tests passed with busylib 2.6.1; Ruff checks passed. Firmware 1.5.1 responses are
+mocked; physical rendering and the Windows installer still require validation on the user's PC.
+
+Upgrade: exit the existing connector, extract this version into a permanent folder, and run
+`scripts\update_windows.ps1` from PowerShell there. Confirm `busybar-teams 0.3.3` and
+`busylib 2.6.1` are reported. Updating busylib globally does not update the connector's virtual
+environment. Reinstalling 0.3.2 will restore its old pin.
+
+The previous HTTP 403 is an authentication issue and is not fixed by this dependency update.
+
+Primary references:
+
+- [busylib 2.6.1 release](https://github.com/busy-app/busylib-py/releases/tag/2.6.1)
+- [busylib 2.0 transport changes](https://github.com/busy-app/busylib-py/releases/tag/2.0.0)
+- [busylib 2.6.1 compatibility policy](https://github.com/busy-app/busylib-py/blob/2.6.1/src/busylib/versioning.py)
+- [Firmware 1.5.1 API version](https://github.com/busy-app/busybar-firmware/blob/1.5.1/applications/services/web_server/openapi/openapi.yaml)
+
+## Version 0.3.2
 
 Prepared December 14, 2026 for intermittent blank/stale status reports after BUSY Bar firmware
 1.5.1. This is a defensive connector patch. The original hardware fault has not been reproduced,

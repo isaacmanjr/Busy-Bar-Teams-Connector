@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
 
-import httpx
+import httpx2
 from busylib import AsyncBusyBar
 from test_connector import FakeDisplay, FakeSource, MutableClock
 
@@ -135,6 +135,60 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FirmwarePayloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_firmware_151_accepts_pinned_library_without_warnings(self) -> None:
+        requests = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            if request.url.path == "/api/version":
+                return httpx2.Response(200, json={"version": "1.5.1", "api_semver": "27.16.0"})
+            self.assertEqual(request.headers.get("X-API-Token"), "12345678")
+            if request.url.path == "/api/status/power":
+                return httpx2.Response(200, json={"battery_charge": 82})
+            return httpx2.Response(200, json={"result": "OK"})
+
+        def factory(address, **kwargs):
+            return AsyncBusyBar(address, transport=httpx2.MockTransport(handler), **kwargs)
+
+        display = BusyBarDisplay(BusyBarConfig(
+            address="172.29.8.104", access_key="12345678", compatibility_mode="strict"
+        ))
+        with (
+            patch("busylib.AsyncBusyBar", side_effect=factory),
+            self.assertNoLogs("busylib", level="WARNING"),
+        ):
+            try:
+                version = await display.probe()
+                self.assertEqual(version.api_semver, "27.16.0")
+                await display.render(StatusStyle("AVAILABLE", "#6BB700", "#FFFFFF"))
+                self.assertEqual(await display.battery_level(), 82)
+            finally:
+                await display.aclose(clear=True)
+        self.assertEqual(
+            [(r.method, r.url.path) for r in requests],
+            [("GET", "/api/version"), ("POST", "/api/display/draw"),
+             ("GET", "/api/status/power"), ("DELETE", "/api/display/draw")],
+        )
+        self.assertEqual(requests[-1].url.params["application_name"], "teams-presence")
+
+    async def test_new_library_reports_authentication_failure_after_public_probe_succeeds(self):
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path == "/api/version":
+                return httpx2.Response(200, json={"version": "1.5.1", "api_semver": "27.16.0"})
+            return httpx2.Response(403, json={"error": "Forbidden"})
+
+        def factory(address, **kwargs):
+            return AsyncBusyBar(address, transport=httpx2.MockTransport(handler), **kwargs)
+
+        display = BusyBarDisplay(BusyBarConfig(compatibility_mode="strict"))
+        with patch("busylib.AsyncBusyBar", side_effect=factory):
+            await display.probe()
+            client = display._client
+            with self.assertRaisesRegex(BusyBarConnectionError, "HTTP 403"):
+                await display.render(StatusStyle("BUSY", "#C4314B", "#FFFFFF"))
+            self.assertTrue(client.client.is_closed)
+            self.assertIsNone(display._client)
+
     async def test_watchdog_redraw_does_not_repeat_notification_blink(self) -> None:
         display = BusyBarDisplay(BusyBarConfig())
         client = AsyncMock()
@@ -150,12 +204,12 @@ class FirmwarePayloadTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_busylib_serializes_valid_persistent_ordered_elements(self) -> None:
         requests = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             requests.append(request)
-            return httpx.Response(200, json={"result": "ok"})
+            return httpx2.Response(200, json={"result": "ok"})
 
         client = AsyncBusyBar(
-            "10.0.4.20", compatibility_mode="none", transport=httpx.MockTransport(handler)
+            "10.0.4.20", compatibility_mode="none", transport=httpx2.MockTransport(handler)
         )
         display = BusyBarDisplay(BusyBarConfig(displays=("front", "back")))
         display._client = client
@@ -183,16 +237,16 @@ class FirmwarePayloadTests(unittest.IsolatedAsyncioTestCase):
         draws = []
         clients = []
 
-        def handler(request: httpx.Request) -> httpx.Response:
+        def handler(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/api/version":
-                return httpx.Response(200, json={"version": "1.5.1", "api_semver": "27.5.0"})
+                return httpx2.Response(200, json={"version": "1.5.1", "api_semver": "27.16.0"})
             draws.append(request)
             if len(draws) == 1:
-                return httpx.Response(409, json={"error": "Not drawn due to low priority"})
-            return httpx.Response(200, json={"result": "ok"})
+                return httpx2.Response(409, json={"error": "Not drawn due to low priority"})
+            return httpx2.Response(200, json={"result": "ok"})
 
         def factory(address, **kwargs):
-            client = AsyncBusyBar(address, transport=httpx.MockTransport(handler), **kwargs)
+            client = AsyncBusyBar(address, transport=httpx2.MockTransport(handler), **kwargs)
             clients.append(client)
             return client
 

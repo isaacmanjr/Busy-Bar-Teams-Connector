@@ -9,8 +9,8 @@ Version 0.3 uses New Teams diagnostic logs by default and adds BUSY Bar battery 
 Windows tray menu. It does not require Microsoft Entra app registration, tenant consent, a client
 ID, or Microsoft sign-in.
 
-Version 0.3.2 adds periodic display recovery for blank or stale screens reported after upgrading
-BUSY Bar firmware to 1.5.1. It also preserves the stale-label cleanup introduced in 0.3.1.
+Version 0.3.3 updates busylib to 2.6.1 for API 27 firmware, including firmware 1.5.1. It retains
+the periodic display recovery introduced in 0.3.2 and the stale-label cleanup from 0.3.1.
 See [PATCH_NOTES.md](PATCH_NOTES.md) for changes, verification, and limitations.
 
 ## Architecture
@@ -21,7 +21,7 @@ and sends the mapped display state through busylib to the BUSY Bar HTTP API.
 ~~~mermaid
 flowchart LR
     A["New Teams local logs"] --> B["Windows tray connector"]
-    B --> C["busylib 1.3.0"]
+    B --> C["busylib 2.6.1"]
     C --> D["Stock BUSY Bar firmware"]
 ~~~
 
@@ -67,8 +67,9 @@ LocalCache\Microsoft\MSTeams\Logs
 
 Update the BUSY Bar firmware before deployment. The connector defaults to compatibility warnings
 so diagnostics remain available when firmware and busylib API versions differ.
-Firmware through version 1.2.3 was previously confirmed to work. Version 0.3.2 adds a defensive
-patch for issues reported after firmware 1.5.1; hardware verification on 1.5.1 is still pending.
+Firmware through version 1.2.3 was previously confirmed to work with the earlier connector.
+Version 0.3.3 is tested against a mock of firmware 1.5.1's API 27.16.0 using strict library
+compatibility checks. Hardware verification on 1.5.1 is still pending.
 
 ## Install from source
 
@@ -95,7 +96,7 @@ To skip startup registration:
 .\scripts\setup_windows.ps1 -SkipStartup
 ~~~
 
-### Upgrade an existing installation to 0.3.2
+### Upgrade an existing installation to 0.3.3
 
 1. Right-click the existing connector's notification-area icon and select **Exit**.
 2. Extract this package into a permanent folder. Keep the old folder for rollback.
@@ -110,6 +111,10 @@ Windows startup shortcut, and starts the tray connector. It preserves your saved
 Teams source, labels, and colors without running the configuration wizard. It detects common
 running connector instances and stops the upgrade until you quit them. Python 3.11+ is required,
 including when upgrading from a standalone executable to this source package.
+
+Confirm the script reports `busybar-teams 0.3.3` and `busylib 2.6.1`. The previous connector
+pinned busylib to 1.3.0 (API 25.0.0), which produces the outdated-library warning on API 27
+firmware. Reinstalling that older connector restores its old dependency pin.
 
 Allow one polling cycle for status changes. With default settings, an erased display is resent
 within about 15-17 seconds while the connector and device HTTP API are responsive.
@@ -291,12 +296,24 @@ normally does not require it.
 
 **Firmware compatibility warning**
 
-Update BUSY Bar firmware. Use compatibility_mode: "strict" only after the device API matches the
-installed busylib release.
+`Busy Lib is outdated for this device API` means the installed library targets an older API
+major version. Upgrade the connector using the instructions above; updating a different Python
+environment does not update the tray application's library. To check its installed version:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m pip show busylib
+~~~
+
+Version 0.3.3 pins busylib 2.6.1, which targets API 27.7.0 and accepts firmware 1.5.1's API
+27.16.0 under the library's compatibility policy. A device with an older API can instead report
+that firmware needs updating. Keep compatibility warnings enabled to make such mismatches visible.
+The API warning and an HTTP 403 are separate: 403 still requires checking HTTP API access and
+the configured credential. `doctor` checks the public version endpoint; use `test-device available`
+to verify an authenticated display request.
 
 **Blank screen or stale status after firmware 1.5.1**
 
-Install 0.3.2 and make sure only one connector instance is running. Right-click the tray icon and
+Install 0.3.3 and make sure only one connector instance is running. Right-click the tray icon and
 choose **Refresh now** to force a redraw. The watchdog also resends unchanged statuses automatically.
 If the tray reports HTTP 409, a higher-priority device app or timer is holding the display;
 the connector will retry using its configured priority. If the device web UI at

@@ -57,5 +57,7 @@ if (-not $SkipStartup) {
 
 & $Python -m busybar_teams --version
 if ($LASTEXITCODE -ne 0) { throw "Could not verify the installed version." }
+& $Python -c "from importlib.metadata import version; print('busylib ' + version('busylib'))"
+if ($LASTEXITCODE -ne 0) { throw "Could not verify the installed BUSY Bar library." }
 Start-Process -FilePath $PythonW -ArgumentList "-m", "busybar_teams", "tray" -WorkingDirectory $ProjectRoot
 Write-Host "Connector updated and started. Existing configuration was preserved."
