@@ -30,12 +30,15 @@ class PresenceDisplay(Protocol):
 
     async def battery_level(self) -> int | None: ...
 
+    async def release(self) -> None: ...
+
     async def aclose(self, *, clear: bool = False) -> None: ...
 
 
 class RuntimePhase(StrEnum):
     STARTING = "starting"
     SYNCED = "synced"
+    PAUSED = "paused"
     AUTH_REQUIRED = "auth_required"
     SOURCE_ERROR = "source_error"
     GRAPH_ERROR = "graph_error"
@@ -55,6 +58,8 @@ class RuntimeState:
 
     @property
     def summary(self) -> str:
+        if self.phase == RuntimePhase.PAUSED:
+            return "Syncing paused — could not clear Teams" if self.detail else "Syncing paused"
         if self.phase == RuntimePhase.SYNCED and self.teams_status:
             return f"Synced: {self.teams_status.value.replace('_', ' ').title()}"
         labels = {
@@ -81,12 +86,14 @@ class PresenceConnector:
         display: PresenceDisplay,
         *,
         on_state: StateCallback | None = None,
+        pause_requested: Callable[[], bool] = lambda: False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
         self.source = source
         self.display = display
         self.on_state = on_state
+        self._pause_requested = pause_requested
         self.clock = clock
         self.state = RuntimeState(RuntimePhase.STARTING, updated_monotonic=clock())
         self._last_rendered: TeamsStatus | str | None = None
@@ -100,6 +107,11 @@ class PresenceConnector:
         self._last_battery_poll_at: float | None = None
 
     def _publish(self, state: RuntimeState) -> RuntimeState:
+        # Discard a late poll result instead of showing a stale tray update during pause.
+        if self._pause_requested() and state.phase not in {
+            RuntimePhase.PAUSED, RuntimePhase.STOPPED
+        }:
+            return self.state
         if state.battery_level is None and self._battery_level is not None:
             state = replace(state, battery_level=self._battery_level)
         self.state = state
@@ -148,6 +160,8 @@ class PresenceConnector:
     async def _render_fallback(
         self, key: str, *, replace_existing: bool = False, force_render: bool = False
     ) -> None:
+        if self._pause_requested():
+            return
         # Graph outages retain the last known presence. Local-log outages must
         # replace it with TEAMS UNKNOWN. Both paths still need periodic redraws.
         target = key
@@ -166,7 +180,11 @@ class PresenceConnector:
             logger.warning("Could not render fallback status on BUSY Bar", exc_info=True)
 
     async def poll_once(self, *, force_render: bool = False) -> float:
+        if self._pause_requested():
+            return 0
         await self._refresh_battery()
+        if self._pause_requested():
+            return 0
         try:
             presence = await self.source.get_presence()
         except LocalTeamsPresenceError as exc:
@@ -254,6 +272,8 @@ class PresenceConnector:
                 else min(10.0, self._backoff(self._source_failures))
             )
 
+        if self._pause_requested():
+            return 0
         self._source_failures = 0
         self._last_presence = presence
         status = presence.to_status()
@@ -307,7 +327,7 @@ class PresenceConnector:
         # Keep display recovery running while respecting source backoff and
         # Graph Retry-After. A redraw must never trigger an extra source request.
         deadline = self.clock() + delay
-        while not stop_event.is_set():
+        while not stop_event.is_set() and not self._pause_requested():
             remaining = deadline - self.clock()
             if remaining <= 0:
                 return False
@@ -321,18 +341,47 @@ class PresenceConnector:
                 await self._render_fallback(self._display_target, replace_existing=True)
         return False
 
+    async def _pause(self) -> None:
+        # Run on the same worker as draws. A draw already in flight must finish
+        # before we clear so it cannot put Teams back on the bar.
+        self._last_rendered = None
+        self._last_rendered_at = None
+        self._render_invalidated = True
+        self._display_target = None
+        self._last_presence = None
+        self._last_battery_poll_at = None
+        self._source_failures = self._device_failures = 0
+        detail = ""
+        try:
+            await self.display.release()
+            logger.info("Syncing paused and Teams display released")
+        except BusyBarConnectionError as exc:
+            detail = f"Syncing paused. {exc}. The last Teams status may still be visible."
+            logger.warning("%s", detail)
+        self._publish(
+            RuntimeState(RuntimePhase.PAUSED, detail=detail, updated_monotonic=self.clock())
+        )
+
     async def run(self, stop_event: asyncio.Event, wake_event: asyncio.Event | None = None) -> None:
+        """Signal wake_event after changing the pause request or to force a refresh."""
         force_render = True
         try:
             while not stop_event.is_set():
-                delay = await self.poll_once(force_render=force_render)
-                force_render = False
-                woke = await self._wait_with_display_watchdog(stop_event, wake_event, delay)
-                if stop_event.is_set():
-                    break
-                if woke and wake_event is not None:
-                    wake_event.clear()
+                if self._pause_requested():
+                    await self._pause()
+                    # Ignore refresh and login wakeups until explicitly resumed.
+                    while self._pause_requested() and not stop_event.is_set():
+                        if wake_event is not None:
+                            wake_event.clear()
+                        await _wait_for_stop_or_wake(stop_event, wake_event, None)
+                    if stop_event.is_set():
+                        break
+                    logger.info("Syncing resumed, reading current Teams presence")
                     force_render = True
+                if wake_event is not None:
+                    wake_event.clear()
+                delay = await self.poll_once(force_render=force_render)
+                force_render = await self._wait_with_display_watchdog(stop_event, wake_event, delay)
         finally:
             await self.close()
             self._publish(
@@ -344,7 +393,10 @@ class PresenceConnector:
             )
 
     async def close(self) -> None:
-        await self.display.aclose(clear=self.config.busybar.clear_on_exit)
+        clear = self.state.phase != RuntimePhase.PAUSED and (
+            self.config.busybar.clear_on_exit or self._pause_requested()
+        )
+        await self.display.aclose(clear=clear)
         close = getattr(self.source, "aclose", None)
         if close is not None:
             result = close()
@@ -355,7 +407,7 @@ class PresenceConnector:
 async def _wait_for_stop_or_wake(
     stop_event: asyncio.Event,
     wake_event: asyncio.Event | None,
-    timeout: float,
+    timeout: float | None,
 ) -> bool:
     stop_task = asyncio.create_task(stop_event.wait())
     tasks = {stop_task}

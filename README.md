@@ -9,8 +9,9 @@ Version 0.3 uses New Teams diagnostic logs by default and adds BUSY Bar battery 
 Windows tray menu. It does not require Microsoft Entra app registration, tenant consent, a client
 ID, or Microsoft sign-in.
 
-Version 0.3.3 updates busylib to 2.6.1 for API 27 firmware, including firmware 1.5.1. It retains
-the periodic display recovery introduced in 0.3.2 and the stale-label cleanup from 0.3.1.
+Version 0.4.0 adds **Pause Syncing** to the tray menu so you can use other BUSY Bar
+functions without the connector taking the display back. It keeps busylib 2.6.1 and
+the display recovery behavior for firmware 1.5.1.
 See [PATCH_NOTES.md](PATCH_NOTES.md) for changes, verification, and limitations.
 
 ## Architecture
@@ -42,6 +43,22 @@ Presence.Read. Local logs are the default and require no cloud authentication.
 - Shows the BUSY Bar battery percentage in the tray icon's right-click menu.
 - Retains the Microsoft Graph implementation as an optional source.
 
+## Pause and resume Teams syncing
+
+Right-click the connector icon in the Windows notification area and check **Pause Syncing**.
+Once the gray pause icon appears, the connector has finished any pending update and asked
+the bar to remove only the display for its configured application name (typically
+`teams-presence`). You can then use a timer or another BUSY Bar app. Leave the connector
+running in the tray.
+
+While paused, Teams polling, display redraws, retries and battery reads stop. The menu shows
+the last battery reading and disables **Refresh now**. If the bar rejects the clear request,
+the tray warns you that the last status may still be visible. Syncing stays paused.
+
+Uncheck **Pause Syncing** to read the current Teams status and redraw it immediately, even if
+the status is unchanged. Restarting the connector also resumes syncing. Pause applies only to
+this tray instance, so close any other connector instances that could write to the same bar.
+
 ## Important limitation
 
 Microsoft does not publish a supported local Teams presence API. Local mode reads diagnostic log
@@ -68,7 +85,7 @@ LocalCache\Microsoft\MSTeams\Logs
 Update the BUSY Bar firmware before deployment. The connector defaults to compatibility warnings
 so diagnostics remain available when firmware and busylib API versions differ.
 Firmware through version 1.2.3 was previously confirmed to work with the earlier connector.
-Version 0.3.3 is tested against a mock of firmware 1.5.1's API 27.16.0 using strict library
+Version 0.4.0 is tested against a mock of firmware 1.5.1's API 27.16.0 using strict library
 compatibility checks. Hardware verification on 1.5.1 is still pending.
 
 ## Install from source
@@ -96,7 +113,7 @@ To skip startup registration:
 .\scripts\setup_windows.ps1 -SkipStartup
 ~~~
 
-### Upgrade an existing installation to 0.3.3
+### Upgrade an existing installation to 0.4.0
 
 1. Right-click the existing connector's notification-area icon and select **Exit**.
 2. Extract this package into a permanent folder. Keep the old folder for rollback.
@@ -112,9 +129,8 @@ Teams source, labels, and colors without running the configuration wizard. It de
 running connector instances and stops the upgrade until you quit them. Python 3.11+ is required,
 including when upgrading from a standalone executable to this source package.
 
-Confirm the script reports `busybar-teams 0.3.3` and `busylib 2.6.1`. The previous connector
-pinned busylib to 1.3.0 (API 25.0.0), which produces the outdated-library warning on API 27
-firmware. Reinstalling that older connector restores its old dependency pin.
+Confirm the script reports `busybar-teams 0.4.0` and `busylib 2.6.1`. Version 0.3.2 pinned
+busylib to 1.3.0 (API 25.0.0), which produces the outdated-library warning on API 27 firmware.
 
 Allow one polling cycle for status changes. With default settings, an erased display is resent
 within about 15-17 seconds while the connector and device HTTP API are responsive.
@@ -304,7 +320,7 @@ environment does not update the tray application's library. To check its install
 .\.venv\Scripts\python.exe -m pip show busylib
 ~~~
 
-Version 0.3.3 pins busylib 2.6.1, which targets API 27.7.0 and accepts firmware 1.5.1's API
+Version 0.4.0 pins busylib 2.6.1, which targets API 27.7.0 and accepts firmware 1.5.1's API
 27.16.0 under the library's compatibility policy. A device with an older API can instead report
 that firmware needs updating. Keep compatibility warnings enabled to make such mismatches visible.
 The API warning and an HTTP 403 are separate: 403 still requires checking HTTP API access and
@@ -313,8 +329,9 @@ to verify an authenticated display request.
 
 **Blank screen or stale status after firmware 1.5.1**
 
-Install 0.3.3 and make sure only one connector instance is running. Right-click the tray icon and
-choose **Refresh now** to force a redraw. The watchdog also resends unchanged statuses automatically.
+Install 0.4.0 and make sure only one connector instance is running. Right-click the tray icon
+and uncheck **Pause Syncing** if checked. Otherwise choose **Refresh now** to force a redraw.
+The watchdog also resends unchanged statuses automatically while syncing is active.
 If the tray reports HTTP 409, a higher-priority device app or timer is holding the display;
 the connector will retry using its configured priority. If the device web UI at
 http://10.0.4.20 is also unresponsive, the connector cannot repair a firmware/server lockup.

@@ -33,12 +33,16 @@ def _message_box(message: str, title: str = "BUSY Bar Teams Connector") -> None:
         print(f"{title}: {message}", file=sys.stderr)
 
 
-def _make_icon(color: str) -> Any:
+def _make_icon(color: str, *, paused: bool = False) -> Any:
     from PIL import Image, ImageDraw
 
     image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill=color, outline="#FFFFFF", width=3)
+    if paused:
+        draw.rectangle((18, 16, 27, 48), fill="#FFFFFF")
+        draw.rectangle((37, 16, 46, 48), fill="#FFFFFF")
+        return image
     draw.rectangle((17, 18, 47, 25), fill="#FFFFFF")
     draw.rectangle((17, 31, 47, 38), fill="#FFFFFF")
     draw.rectangle((17, 44, 37, 51), fill="#FFFFFF")
@@ -55,52 +59,52 @@ class TrayApplication:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop_event: asyncio.Event | None = None
         self._wake_event: asyncio.Event | None = None
+        self._pause_requested = threading.Event()
         self._state = RuntimeState(RuntimePhase.STARTING)
         self._state_lock = threading.Lock()
         self._last_notified_phase: RuntimePhase | None = None
 
     def _style_color(self, state: RuntimeState) -> str:
+        if state.phase in {RuntimePhase.STARTING, RuntimePhase.PAUSED}:
+            return "#605E5C"
         if state.phase == RuntimePhase.SOURCE_ERROR:
             return self.config.style_for("source_error").background_color
         if state.teams_status is not None:
             return self.config.style_for(state.teams_status).background_color
-        if state.phase == RuntimePhase.AUTH_REQUIRED:
-            key = "auth_required"
-        elif state.phase == RuntimePhase.SOURCE_ERROR:
-            key = "source_error"
-        else:
-            key = "error"
-        if state.phase == RuntimePhase.STARTING:
-            return "#605E5C"
+        key = "auth_required" if state.phase == RuntimePhase.AUTH_REQUIRED else "error"
         return self.config.style_for(key).background_color
 
     def _on_state(self, state: RuntimeState) -> None:
         with self._state_lock:
             self._state = state
         if self.icon is not None:
+            paused = state.phase == RuntimePhase.PAUSED
             self.icon.title = f"BUSY Bar Teams — {state.summary}"[:127]
-            self.icon.icon = _make_icon(self._style_color(state))
+            self.icon.icon = _make_icon(self._style_color(state), paused=paused)
             self.icon.update_menu()
-            if (
-                state.phase
-                in {
-                    RuntimePhase.AUTH_REQUIRED,
-                    RuntimePhase.SOURCE_ERROR,
-                    RuntimePhase.DEVICE_ERROR,
-                }
-                and state.phase != self._last_notified_phase
-            ):
+            needs_attention = state.phase in {
+                RuntimePhase.AUTH_REQUIRED,
+                RuntimePhase.SOURCE_ERROR,
+                RuntimePhase.DEVICE_ERROR,
+            } or (paused and bool(state.detail))
+            if needs_attention and state.phase != self._last_notified_phase:
                 with suppress(NotImplementedError, AttributeError):
                     self.icon.notify(state.detail or state.summary, "BUSY Bar Teams Connector")
         self._last_notified_phase = state.phase
 
     def _status_text(self, _item: Any) -> str:
         with self._state_lock:
+            if self._pause_requested.is_set() and self._state.phase != RuntimePhase.PAUSED:
+                return "Pausing sync…"
+            if not self._pause_requested.is_set() and self._state.phase == RuntimePhase.PAUSED:
+                return "Resuming sync…"
             return self._state.summary
 
     def _battery_text(self, _item: Any) -> str:
         with self._state_lock:
             level = self._state.battery_level
+        if self._pause_requested.is_set() and level is not None:
+            return f"Last battery reading: {level}%"
         return "BUSY Bar battery: Unavailable" if level is None else f"BUSY Bar battery: {level}%"
 
     async def _worker_async(self) -> None:
@@ -108,7 +112,13 @@ class TrayApplication:
         self._wake_event = asyncio.Event()
         source = create_presence_reader(self.config)
         display = BusyBarDisplay(self.config.busybar)
-        connector = PresenceConnector(self.config, source, display, on_state=self._on_state)
+        connector = PresenceConnector(
+            self.config,
+            source,
+            display,
+            on_state=self._on_state,
+            pause_requested=self._pause_requested.is_set,
+        )
         await connector.run(self._stop_event, self._wake_event)
 
     def _worker(self) -> None:
@@ -135,6 +145,14 @@ class TrayApplication:
             loop.call_soon_threadsafe(event.set)
 
     def _sync_now(self, _icon: Any, _item: Any) -> None:
+        if not self._pause_requested.is_set():
+            self._signal("_wake_event")
+
+    def _toggle_pause(self, _icon: Any, _item: Any) -> None:
+        if self._pause_requested.is_set():
+            self._pause_requested.clear()
+        else:
+            self._pause_requested.set()
         self._signal("_wake_event")
 
     def _open_config(self, _icon: Any, _item: Any) -> None:
@@ -177,14 +195,23 @@ class TrayApplication:
         self._signal("_stop_event")
         icon.stop()
 
-    def run(self) -> None:
+    def _build_menu(self) -> Any:
         import pystray
 
         menu_items: list[Any] = [
             pystray.MenuItem(self._status_text, None, enabled=False),
             pystray.MenuItem(self._battery_text, None, enabled=False),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Refresh now", self._sync_now),
+            pystray.MenuItem(
+                "Pause Syncing",
+                self._toggle_pause,
+                checked=lambda _: self._pause_requested.is_set(),
+            ),
+            pystray.MenuItem(
+                "Refresh now",
+                self._sync_now,
+                enabled=lambda _: not self._pause_requested.is_set(),
+            ),
         ]
         if self.config.teams.source == "graph":
             menu_items.append(pystray.MenuItem("Microsoft sign-in", self._launch_login))
@@ -196,12 +223,16 @@ class TrayApplication:
                 pystray.MenuItem("Exit", self._exit),
             ]
         )
-        menu = pystray.Menu(*menu_items)
+        return pystray.Menu(*menu_items)
+
+    def run(self) -> None:
+        import pystray
+
         self.icon = pystray.Icon(
             "busybar-teams-connector",
             _make_icon("#605E5C"),
             "BUSY Bar Teams — Starting",
-            menu,
+            self._build_menu(),
         )
         self._thread = threading.Thread(target=self._worker, name="presence-connector", daemon=True)
         self._thread.start()

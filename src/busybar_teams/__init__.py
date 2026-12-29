@@ -3,4 +3,4 @@
 from .models import Presence, TeamsStatus
 
 __all__ = ["Presence", "TeamsStatus"]
-__version__ = "0.3.3"
+__version__ = "0.4.0"

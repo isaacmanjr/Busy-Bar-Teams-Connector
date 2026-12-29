@@ -1,5 +1,23 @@
 # BUSY Bar Teams Connector patch notes
 
+## Version 0.4.0 — December 29, 2026
+
+- Right-click the tray icon and check **Pause Syncing** to release the BUSY Bar. The connector
+  finishes any display request in progress, clears only its own application and disconnects.
+- A gray pause icon and checkmark show when syncing is paused. The menu disables **Refresh now**
+  and labels the last battery reading. Polling, retries and watchdog redraws stop.
+- If the device cannot clear the Teams display, the tray reports the failure and stays paused.
+  The connector never sends a global clear or stops another app.
+- Uncheck the toggle to read the latest presence and redraw it immediately. Restarting the tray
+  also resumes syncing. No configuration changes are required.
+
+To upgrade, exit the old tray app, extract the new package into a permanent folder and run
+`.\scripts\update_windows.ps1` in PowerShell from that folder.
+
+All 57 automated tests passed with busylib 2.6.1, including tray callbacks, simulated device
+requests, pause during a draw, failed clears and status changes during a pause. Native Windows
+tray behavior and the physical BUSY Bar still need verification.
+
 ## Version 0.3.3 — December 17, 2026
 
 Corrects the stale busylib dependency carried into 0.3.2. busylib 1.3.0 targets API 25.0.0;

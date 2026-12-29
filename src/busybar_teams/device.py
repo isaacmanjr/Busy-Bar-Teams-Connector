@@ -168,13 +168,39 @@ class BusyBarDisplay:
     async def clear(self) -> None:
         if self._client is None:
             return
+        name = self.config.application_name
+        if not name:
+            raise BusyBarConnectionError("Cannot safely clear Teams without an application name")
         try:
             async with asyncio.timeout(self.config.request_timeout_seconds):
-                await self._client.display_clear(application_name=self.config.application_name)
+                # Firmware 1.5.1 has a 64-byte query buffer including the terminator.
+                # Use the supported JSON form for a full-length name so a truncated
+                # query can never turn this into an unscoped clear.
+                if len(name) >= 64:
+                    await self._client.api_request(
+                        "DELETE", "/api/display/draw", json_payload={"application_name": name}
+                    )
+                else:
+                    await self._client.display_clear(application_name=name)
         except Exception as exc:
+            code = getattr(exc, "status_code", None)
+            if code == 400 and getattr(exc, "error", "") == (
+                "this application_name is currently not displaying anything"
+            ):
+                # A different application has already replaced the Teams layer.
+                return
+            reason = f"HTTP {code}" if code else type(exc).__name__
             raise BusyBarConnectionError(
-                "Could not clear the connector's BUSY Bar display"
+                f"Could not clear the Teams display ({reason})"
             ) from exc
+
+    async def release(self) -> None:
+        """Remove our persistent display even if a prior request lost the client."""
+        try:
+            await self._connect()
+            await self.clear()
+        finally:
+            await self._discard_client()
 
     async def _discard_client(self) -> None:
         client, self._client = self._client, None
